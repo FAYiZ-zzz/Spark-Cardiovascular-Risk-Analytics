@@ -1,0 +1,41 @@
+import org.apache.spark.sql.functions._
+import org.apache.spark.ml.feature.VectorAssembler
+import org.apache.spark.ml.classification.LogisticRegression
+import org.apache.spark.ml.evaluation.BinaryClassificationEvaluator
+import spark.implicits._
+
+val df = spark.read.option("header", "true").option("inferSchema", "true").csv("C:/Users/hp/Downloads/heart.csv")
+
+println(s"Total Patient Records Loaded: ${df.count()}")
+println("=== 1. Dataset Schema & Sample Records ===")
+df.printSchema()
+df.show(5)
+
+// RDD Transformation & Action (CO3)
+val heartRDD = df.rdd
+val highCholCount = heartRDD.filter(row => row.getAs[Int]("chol") > 240).count()
+println(s"High Cholesterol Patients (>240 mg/dl) via RDD: $highCholCount")
+
+// Spark SQL Analytics (CO5)
+df.createOrReplaceTempView("heart_patients")
+println("=== 2. Spark SQL Risk Analysis by Chest Pain Type (cp) ===")
+val sqlAnalysis = spark.sql("SELECT cp AS Chest_Pain_Type, COUNT(*) AS Total_Patients, ROUND(AVG(age), 1) AS Avg_Age, ROUND(AVG(chol), 1) AS Avg_Cholesterol, SUM(target) AS Heart_Disease_Cases FROM heart_patients GROUP BY cp ORDER BY Heart_Disease_Cases DESC")
+sqlAnalysis.show()
+
+// Machine Learning Pipeline using Spark MLlib (CO4)
+val featureCols = Array("age", "sex", "cp", "trestbps", "chol", "thalach", "exang", "oldpeak")
+val assembler = new VectorAssembler().setInputCols(featureCols).setOutputCol("features")
+val assembledData = assembler.transform(df).select($"features", $"target".alias("label"))
+
+val Array(trainingData, testData) = assembledData.randomSplit(Array(0.8, 0.2), seed = 42L)
+
+val lr = new LogisticRegression().setMaxIter(20).setRegParam(0.01)
+val lrModel = lr.fit(trainingData)
+
+val predictions = lrModel.transform(testData)
+println("=== 3. MLlib Model Predictions ===")
+predictions.select("label", "prediction", "probability").show(10, truncate = false)
+
+val evaluator = new BinaryClassificationEvaluator().setLabelCol("label").setRawPredictionCol("rawPrediction").setMetricName("areaUnderROC")
+val auc = evaluator.evaluate(predictions)
+println(f"Model Evaluation (Area Under ROC): ${auc * 100}%.2f%%")
